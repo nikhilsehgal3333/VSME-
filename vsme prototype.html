@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VSME Reporter - Enhanced Plus Attachments</title>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    body { font-family: 'Inter', system-ui, sans-serif; }
+    .fade-in { animation: fadeIn .22s ease; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(8px);} to { opacity: 1; transform: translateY(0);} }
+  </style>
+</head>
+<body class="bg-slate-50 min-h-screen">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useEffect, useMemo, useRef, useState } = React;
+    const { jsPDF } = window.jspdf;
+    const STORAGE_KEY = 'vsme_reporter_enhanced_plus_attachments';
+
+    const disclosureMeta = {
+      B1: { title: 'General Information', group: 'Basic', badge: 'Required', fields: ['reportingPeriod', 'reportBasis', 'summary'] },
+      B2: { title: 'Policies, Practices and Initiatives', group: 'Basic', badge: 'Required', fields: ['hasPractices', 'practiceSummary'] },
+      B3: { title: 'Energy and Emissions', group: 'Environment', badge: 'Conditional', fields: ['energyConsumption', 'scope1', 'scope2'] },
+      B4: { title: 'Pollution', group: 'Environment', badge: 'Conditional', fields: ['airPollutionMeasures', 'waterDischarge'] },
+      B5: { title: 'Biodiversity', group: 'Environment', badge: 'Conditional', fields: ['sitesNearProtectedAreas', 'biodiversityImpact'] },
+      B6: { title: 'Resource Use and Circularity', group: 'Environment', badge: 'Conditional', fields: ['wasteGenerated', 'recycledContent'] },
+      B7: { title: 'Sustainability Targets', group: 'Environment', badge: 'Conditional', fields: ['environmentTargets', 'targetProgress'] },
+      B8: { title: 'Workforce Characteristics', group: 'Social', badge: 'Required', fields: ['permanentMale', 'permanentFemale', 'temporaryMale', 'temporaryFemale'] },
+      B9: { title: 'Health and Safety', group: 'Social', badge: 'Required', fields: ['accidents', 'rate', 'fatalities'] },
+      B10: { title: 'Remuneration, Bargaining and Training', group: 'Social', badge: 'Required', fields: ['minimumWage', 'collectiveBargaining', 'trainingHours'] },
+      B11: { title: 'Corruption and Bribery', group: 'Governance', badge: 'Conditional', fields: ['hasConvictions', 'convictionCount', 'fineAmount'] },
+      C1: { title: 'Strategy and Business Model', group: 'Comprehensive', badge: 'Comprehensive', fields: ['businessModel', 'valueChain'] },
+      C2: { title: 'Sustainability Targets', group: 'Comprehensive', badge: 'Comprehensive', fields: ['targets', 'kpis'] },
+      C3: { title: 'Climate Transition', group: 'Comprehensive', badge: 'Comprehensive', fields: ['climateRisks', 'transitionPlan'] },
+      C4: { title: 'Detailed Energy and Emissions', group: 'Comprehensive', badge: 'Comprehensive', fields: ['scope1Detail', 'scope2Detail', 'scope3Detail'] },
+      C5: { title: 'Water, Pollution and Biodiversity', group: 'Comprehensive', badge: 'Comprehensive', fields: ['waterManagement', 'pollutionControls'] },
+      C6: { title: 'Workforce Policies', group: 'Comprehensive', badge: 'Comprehensive', fields: ['peoplePolicies', 'engagement'] },
+      C7: { title: 'Human Rights and Supply Chain', group: 'Comprehensive', badge: 'Comprehensive', fields: ['humanRights', 'supplierRisks'] },
+      C8: { title: 'Governance and Risk Management', group: 'Comprehensive', badge: 'Comprehensive', fields: ['boardOversight', 'riskProcess'] },
+      C9: { title: 'Actions and Forward Plan', group: 'Comprehensive', badge: 'Comprehensive', fields: ['futureActions', 'investmentNeeds'] }
+    };
+
+    const workflowStates = ['draft', 'ready for review', 'approved', 'exported'];
+    const emptyDisclosures = Object.keys(disclosureMeta).reduce((acc, key) => ({ ...acc, [key]: {} }), {});
+    const emptyEvidence = Object.keys(disclosureMeta).reduce((acc, key) => ({
+      ...acc,
+      [key]: { source: '', owner: '', updatedAt: '', reviewStatus: 'open', auditNote: '', notApplicable: false, naReason: '', attachments: [] }
+    }), {});
+
+    const initialData = {
+      company: { name: '', legalForm: '', country: 'DE', address: '', naceCodes: '', employees: '', turnover: '', assets: '' },
+      module: 'basic',
+      reportBasis: 'individual',
+      subsidiaries: '',
+      disclosures: emptyDisclosures,
+      evidence: emptyEvidence,
+      metadata: { lastSaved: null, version: '3.0', status: 'draft', createdAt: new Date().toISOString(), approvedBy: '', reviewComment: '' }
+    };
+
+    function loadData() {
+      try {
+        const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+        if (!stored) return initialData;
+        return {
+          ...initialData,
+          ...stored,
+          company: { ...initialData.company, ...(stored.company || {}) },
+          disclosures: { ...emptyDisclosures, ...(stored.disclosures || {}) },
+          evidence: Object.keys(disclosureMeta).reduce((acc, key) => ({
+            ...acc,
+            [key]: { ...emptyEvidence[key], ...((stored.evidence || {})[key] || {}) }
+          }), {}),
+          metadata: { ...initialData.metadata, ...(stored.metadata || {}) }
+        };
+      } catch {
+        return initialData;
+      }
+    }
+
+    function isFilled(value) {
+      return !(value === undefined || value === null || value === '');
+    }
+
+    function requiredDisclosures(data) {
+      const employees = Number(data.company?.employees || 0);
+      const smallRequired = ['B1', 'B2', 'B8', 'B9', 'B10'];
+      const largeExtras = ['B3', 'B4', 'B5', 'B6', 'B7', 'B11'];
+      const comprehensive = ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9'];
+      let req = employees > 10 ? [...smallRequired, ...largeExtras] : [...smallRequired];
+      if (data.module === 'comprehensive') req = [...req, ...comprehensive];
+      return req;
+    }
+
+    function disclosureComplete(code, data) {
+      const evidence = data.evidence?.[code] || {};
+      if (evidence.notApplicable) return true;
+      const fields = disclosureMeta[code]?.fields || [];
+      const values = data.disclosures?.[code] || {};
+      return fields.every(field => isFilled(values[field]));
+    }
+
+    function sectionErrors(step, data) {
+      const errs = [];
+      if (step === 1) {
+        if (!data.company.name.trim()) errs.push({ section: 'company', message: 'Company name is required.' });
+        if (!data.company.legalForm) errs.push({ section: 'company', message: 'Legal form is required.' });
+        if (!data.company.country) errs.push({ section: 'company', message: 'Country is required.' });
+        if (!isFilled(data.company.employees)) errs.push({ section: 'company', message: 'Employee count is required.' });
+        if (Number(data.company.employees) < 0) errs.push({ section: 'company', message: 'Employee count cannot be negative.' });
+      }
+      if (step === 2) {
+        if (!data.module) errs.push({ section: 'module', message: 'Choose a module.' });
+        if (!data.reportBasis) errs.push({ section: 'module', message: 'Select reporting basis.' });
+      }
+      if (step === 3) {
+        requiredDisclosures(data).forEach(code => {
+          const ev = data.evidence?.[code] || {};
+          if (ev.notApplicable && !ev.naReason.trim()) errs.push({ section: code, message: code + ' is marked not applicable but has no reason.' });
+          else if (!disclosureComplete(code, data)) errs.push({ section: code, message: code + ' is incomplete.' });
+        });
+      }
+      return errs;
+    }
+
+    function Input({ invalid, ...props }) {
+      return <input {...props} className={`w-full rounded-lg border px-3 py-2 outline-none focus:ring-2 focus:ring-blue-500 ${invalid ? 'border-red-500 bg-red-50' : 'border-slate-300'} ${props.className || ''}`} />;
+    }
+    function Textarea({ invalid, ...props }) {
+      return <textarea {...props} className={`w-full rounded-lg border px-3 py-2 outline-none focus:ring-2 focus:ring-blue-500 ${invalid ? 'border-red-500 bg-red-50' : 'border-slate-300'} ${props.className || ''}`} />;
+    }
+    function Select({ invalid, ...props }) {
+      return <select {...props} className={`w-full rounded-lg border px-3 py-2 outline-none focus:ring-2 focus:ring-blue-500 ${invalid ? 'border-red-500 bg-red-50' : 'border-slate-300'} ${props.className || ''}`} />;
+    }
+    function Field({ label, error, hint, children }) {
+      return <div><label className="block text-sm font-medium text-slate-700 mb-2">{label}</label>{children}{hint && <p className="text-xs text-slate-500 mt-1">{hint}</p>}{error && <p className="text-sm text-red-600 mt-1">{error}</p>}</div>;
+    }
+    function ProgressBar({ value, max = 100, label }) {
+      const percent = Math.round((value / max) * 100);
+      return <div><div className="flex justify-between text-sm mb-1"><span className="text-slate-600">{label}</span><span className="font-semibold text-slate-800">{percent}%</span></div><div className="h-3 bg-slate-200 rounded-full overflow-hidden"><div className={`h-full transition-all duration-500 ${percent === 100 ? 'bg-emerald-500' : 'bg-blue-700'}`} style={{ width: `${percent}%` }} /></div></div>;
+    }
+    function DisclosureCard({ code, title, badge, complete, issueCount, children }) {
+      return <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden"><div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3 flex-wrap"><div className="flex items-center gap-3"><span className="px-3 py-1 rounded-lg bg-slate-900 text-white text-sm font-semibold">{code}</span><h3 className="font-semibold text-slate-900">{title}</h3></div><div className="flex items-center gap-2 flex-wrap"><span className={`text-xs px-2.5 py-1 rounded-full ${badge === 'Required' ? 'bg-red-100 text-red-700' : badge === 'Conditional' ? 'bg-amber-100 text-amber-700' : 'bg-purple-100 text-purple-700'}`}>{badge}</span><span className={`text-xs px-2.5 py-1 rounded-full ${complete ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{complete ? 'Complete' : 'Incomplete'}</span>{issueCount > 0 && <span className="text-xs px-2.5 py-1 rounded-full bg-red-100 text-red-700">{issueCount} issue{issueCount > 1 ? 's' : ''}</span>}</div></div><div className="p-5">{children}</div></div>;
+    }
+
+    function App() {
+      const [data, setData] = useState(loadData);
+      const [step, setStep] = useState(1);
+      const [errors, setErrors] = useState([]);
+      const [notice, setNotice] = useState('');
+      const [activeDisclosure, setActiveDisclosure] = useState('B1');
+      const [showPreview, setShowPreview] = useState(false);
+      const [showDashboard, setShowDashboard] = useState(false);
+      const [matrixFilter, setMatrixFilter] = useState('all');
+      const [matrixSearch, setMatrixSearch] = useState('');
+      const [matrixSort, setMatrixSort] = useState('code');
+      const [bulkOwnerName, setBulkOwnerName] = useState('');
+      const fileInputRef = useRef(null);
+      const employees = Number(data.company?.employees || 0);
+      const isLarge = employees > 10;
+
+      useEffect(() => {
+        const payload = { ...data, metadata: { ...data.metadata, lastSaved: new Date().toISOString() } };
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        } catch {
+          setNotice('Storage limit reached. Remove large attachments or export JSON backup.');
+        }
+      }, [data]);
+
+      const required = useMemo(() => requiredDisclosures(data), [data]);
+      const completionCount = required.filter(code => disclosureComplete(code, data)).length;
+      const progress = required.length ? Math.round((completionCount / required.length) * 100) : 0;
+      const allDisclosureErrors = sectionErrors(3, data);
+      const issueCountByCode = allDisclosureErrors.reduce((acc, e) => ({ ...acc, [e.section]: (acc[e.section] || 0) + 1 }), {});
+      const visibleCodes = data.module === 'comprehensive' ? ['B1','B2','B3','B4','B5','B6','B7','B8','B9','B10','B11','C1','C2','C3','C4','C5','C6','C7','C8','C9'] : ['B1','B2','B3','B4','B5','B6','B7','B8','B9','B10','B11'];
+
+      function updateCompany(field, value) { setData(prev => ({ ...prev, company: { ...prev.company, [field]: value } })); }
+      function updateDisclosure(code, field, value) { setData(prev => ({ ...prev, disclosures: { ...prev.disclosures, [code]: { ...prev.disclosures[code], [field]: value } } })); }
+      function updateEvidence(code, field, value) { setData(prev => ({ ...prev, evidence: { ...prev.evidence, [code]: { ...prev.evidence[code], [field]: value } } })); }
+      function updateMetadata(field, value) { setData(prev => ({ ...prev, metadata: { ...prev.metadata, [field]: value } })); }
+
+      function handleAttachmentUpload(code, fileList) {
+        const files = Array.from(fileList || []);
+        files.forEach(file => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const attachment = { id: `${Date.now()}_${Math.random().toString(36).slice(2)}`, name: file.name, type: file.type || 'application/octet-stream', size: file.size, dataUrl: reader.result };
+            setData(prev => ({
+              ...prev,
+              evidence: {
+                ...prev.evidence,
+                [code]: { ...prev.evidence[code], attachments: [...(prev.evidence[code]?.attachments || []), attachment] }
+              }
+            }));
+          };
+          reader.readAsDataURL(file);
+        });
+      }
+
+      function removeAttachment(code, attachmentId) {
+        setData(prev => ({
+          ...prev,
+          evidence: {
+            ...prev.evidence,
+            [code]: { ...prev.evidence[code], attachments: (prev.evidence[code]?.attachments || []).filter(a => a.id !== attachmentId) }
+          }
+        }));
+      }
+
+      function nextStep() {
+        const found = sectionErrors(step, data);
+        setErrors(found);
+        if (found.length === 0) { setStep(s => Math.min(s + 1, 4)); setNotice(''); }
+      }
+      function prevStep() { setErrors([]); setStep(s => Math.max(s - 1, 1)); }
+
+      function exportJSON() {
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `${(data.company.name || 'vsme-report').replace(/\s+/g, '-').toLowerCase()}-backup.json`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+        setNotice('JSON backup exported.');
+      }
+      function importJSON(event) {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const imported = JSON.parse(reader.result);
+            setData({
+              ...initialData,
+              ...imported,
+              company: { ...initialData.company, ...(imported.company || {}) },
+              disclosures: { ...emptyDisclosures, ...(imported.disclosures || {}) },
+              evidence: Object.keys(disclosureMeta).reduce((acc, key) => ({ ...acc, [key]: { ...emptyEvidence[key], ...((imported.evidence || {})[key] || {}) } }), {}),
+              metadata: { ...initialData.metadata, ...(imported.metadata || {}) }
+            });
+            setNotice('JSON backup imported successfully.');
+          } catch { setNotice('Invalid JSON backup file.'); }
+        };
+        reader.readAsText(file);
+      }
+      function createVersionSnapshot() {
+        const key = `vsme_snapshot_${new Date().toISOString()}`;
+        localStorage.setItem(key, JSON.stringify(data));
+        setNotice('Version snapshot saved in browser storage.');
+      }
+      function duplicateCurrentAsNewYear() {
+        const newData = JSON.parse(JSON.stringify(data));
+        newData.metadata.status = 'draft';
+        newData.metadata.reviewComment = 'Duplicated from previous report cycle.';
+        newData.metadata.createdAt = new Date().toISOString();
+        setData(newData);
+        setNotice('Current report duplicated as a new draft cycle.');
+      }
+      function resetAll() {
+        localStorage.removeItem(STORAGE_KEY);
+        setData(initialData);
+        setStep(1);
+        setErrors([]);
+        setActiveDisclosure('B1');
+        setNotice('Data cleared.');
+      }
+
+      function generatePDF() {
+        const found = sectionErrors(3, data);
+        setErrors(found);
+        if (found.length) { setStep(3); setNotice('Complete required disclosures before export.'); return; }
+
+        const doc = new jsPDF();
+        const pageWidth = doc.internal.pageSize.getWidth();
+        const pageHeight = doc.internal.pageSize.getHeight();
+        const margin = 14;
+        let y = 18;
+
+        const ensureSpace = (needed = 10) => {
+          if (y + needed > pageHeight - 18) {
+            addFooter();
+            doc.addPage();
+            y = 18;
+            pageHeader(false);
+          }
+        };
+
+        const pageHeader = (cover = false) => {
+          doc.setFillColor(15, 23, 42);
+          doc.rect(0, 0, pageWidth, cover ? 36 : 18, 'F');
+          doc.setTextColor(255,255,255);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(cover ? 20 : 11);
+          doc.text(cover ? 'VSME Sustainability Report' : 'VSME Reporter Export', margin, cover ? 22 : 12);
+          doc.setFont('helvetica', 'normal');
+          if (cover) {
+            doc.setFontSize(10);
+            doc.text('Single-file reporting tool export', margin, 30);
+          }
+          doc.setTextColor(0,0,0);
+        };
+
+        const addFooter = () => {
+          const page = doc.getNumberOfPages();
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8);
+          doc.setTextColor(100,100,100);
+          doc.text(`Generated ${new Date().toLocaleString()}`, margin, pageHeight - 8);
+          doc.text(`Page ${page}`, pageWidth - margin - 12, pageHeight - 8);
+          doc.setTextColor(0,0,0);
+        };
+
+        const addSectionTitle = (text, color = [30, 64, 175]) => {
+          ensureSpace(14);
+          doc.setFillColor(color[0], color[1], color[2]);
+          doc.roundedRect(margin, y, pageWidth - margin * 2, 9, 2, 2, 'F');
+          doc.setTextColor(255,255,255);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(11);
+          doc.text(text, margin + 3, y + 6);
+          doc.setTextColor(0,0,0);
+          y += 13;
+        };
+
+        const addKeyValue = (label, value) => {
+          const text = `${label}: ${value || '—'}`;
+          const lines = doc.splitTextToSize(text, pageWidth - margin * 2 - 4);
+          ensureSpace(lines.length * 5 + 3);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(9.5);
+          doc.text(lines, margin + 2, y);
+          y += lines.length * 5 + 2;
+        };
+
+        const addDisclosureBlock = (code) => {
+          const meta = disclosureMeta[code];
+          const ev = data.evidence[code] || {};
+          const values = data.disclosures[code] || {};
+          ensureSpace(20);
+          doc.setDrawColor(220, 226, 235);
+          doc.setFillColor(248, 250, 252);
+          doc.roundedRect(margin, y, pageWidth - margin * 2, 12, 2, 2, 'FD');
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.text(`${code} - ${meta.title}`, margin + 3, y + 5);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8.5);
+          doc.text(`Status: ${disclosureComplete(code, data) ? 'Complete' : 'Incomplete'} | Attachments: ${(ev.attachments || []).length}`, margin + 3, y + 10);
+          y += 16;
+          if (ev.notApplicable) addKeyValue('Not applicable reason', ev.naReason || 'No reason provided');
+          const entries = Object.entries(values);
+          if (!entries.length && !ev.notApplicable) addKeyValue('Disclosure data', 'No data entered');
+          entries.forEach(([k, v]) => addKeyValue(k, v));
+          addKeyValue('Evidence source', ev.source);
+          addKeyValue('Owner', ev.owner);
+          addKeyValue('Review status', ev.reviewStatus);
+          addKeyValue('Audit note', ev.auditNote);
+          if ((ev.attachments || []).length) addKeyValue('Attachment names', ev.attachments.map(a => a.name).join(', '));
+          y += 2;
+        };
+
+        pageHeader(true);
+        y = 48;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(15);
+        doc.text(data.company.name || 'Unnamed company', margin, y);
+        y += 8;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(10);
+        doc.text(`Module: ${data.module}`, margin, y);
+        y += 6;
+        doc.text(`Workflow status: ${data.metadata.status}`, margin, y);
+        y += 6;
+        doc.text(`Prepared on: ${new Date().toLocaleDateString()}`, margin, y);
+        y += 14;
+
+        addSectionTitle('Company summary', [15, 23, 42]);
+        Object.entries(data.company).forEach(([k, v]) => addKeyValue(k, v));
+        addKeyValue('reportBasis', data.reportBasis);
+        addKeyValue('subsidiaries', data.subsidiaries);
+        addKeyValue('approvedBy', data.metadata.approvedBy);
+        addKeyValue('reviewComment', data.metadata.reviewComment);
+
+        addSectionTitle('Disclosure overview', [3, 105, 161]);
+        visibleCodes.forEach(code => addDisclosureBlock(code));
+
+        addFooter();
+        doc.save(`${(data.company.name || 'vsme-report').replace(/\s+/g, '-').toLowerCase()}-formatted.pdf`);
+        updateMetadata('status', 'exported');
+        setNotice('Formatted PDF exported successfully.');
+      }
+
+      function textField(code, values, label, field, hint='') {
+        return <Field label={label} hint={hint}><Textarea rows="3" value={values[field] || ''} onChange={e => updateDisclosure(code, field, e.target.value)} /></Field>;
+      }
+
+      function evidencePanel(code) {
+        const ev = data.evidence[code] || {};
+        return (
+          <div className="mt-6 border-t border-slate-200 pt-5">
+            <h4 className="font-semibold text-slate-900 mb-4">Evidence and review</h4>
+            <div className="grid md:grid-cols-2 gap-4">
+              <Field label="Evidence source / reference"><Input value={ev.source || ''} onChange={e => updateEvidence(code, 'source', e.target.value)} placeholder="Policy doc, spreadsheet, ERP extract" /></Field>
+              <Field label="Prepared by / owner"><Input value={ev.owner || ''} onChange={e => updateEvidence(code, 'owner', e.target.value)} placeholder="Name or team" /></Field>
+              <Field label="Updated at"><Input type="date" value={ev.updatedAt || ''} onChange={e => updateEvidence(code, 'updatedAt', e.target.value)} /></Field>
+              <Field label="Review status"><Select value={ev.reviewStatus || 'open'} onChange={e => updateEvidence(code, 'reviewStatus', e.target.value)}><option value="open">Open</option><option value="reviewed">Reviewed</option><option value="approved">Approved</option></Select></Field>
+              <Field label="Audit note"><Textarea rows="3" value={ev.auditNote || ''} onChange={e => updateEvidence(code, 'auditNote', e.target.value)} /></Field>
+              <div>
+                <label className="flex items-center gap-2 text-sm font-medium text-slate-700 mt-8"><input type="checkbox" checked={!!ev.notApplicable} onChange={e => updateEvidence(code, 'notApplicable', e.target.checked)} />Mark as not applicable</label>
+                {ev.notApplicable && <div className="mt-3"><Field label="Reason for not applicable" error={!ev.naReason ? 'Reason required when marked not applicable.' : ''}><Textarea rows="3" value={ev.naReason || ''} onChange={e => updateEvidence(code, 'naReason', e.target.value)} /></Field></div>}
+              </div>
+            </div>
+
+            <div className="mt-6">
+              <h5 className="font-semibold text-slate-900 mb-3">Attachments</h5>
+              <div className="flex flex-wrap gap-3 items-center">
+                <label className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 cursor-pointer text-sm border border-slate-200">
+                  Upload files
+                  <input type="file" multiple className="hidden" onChange={e => handleAttachmentUpload(code, e.target.files)} />
+                </label>
+                <span className="text-xs text-slate-500">Files are stored in browser storage; large files may hit localStorage limits.</span>
+              </div>
+              <div className="mt-3 space-y-2">
+                {(ev.attachments || []).length === 0 && <div className="text-sm text-slate-500">No attachments added.</div>}
+                {(ev.attachments || []).map(file => (
+                  <div key={file.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-900 truncate">{file.name}</div>
+                      <div className="text-xs text-slate-500">{file.type || 'file'} | {Math.round((file.size || 0) / 1024)} KB</div>
+                    </div>
+                    <div className="flex gap-2 shrink-0">
+                      <a href={file.dataUrl} download={file.name} className="px-3 py-2 rounded-lg bg-white border border-slate-200 text-sm text-slate-700">Download</a>
+                      <button onClick={() => removeAttachment(code, file.id)} className="px-3 py-2 rounded-lg bg-red-50 text-red-700 text-sm">Remove</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      function renderDisclosure(code) {
+        const meta = disclosureMeta[code];
+        const values = data.disclosures[code] || {};
+        const complete = disclosureComplete(code, data);
+        const issueCount = issueCountByCode[code] || 0;
+        const ev = data.evidence[code] || {};
+        if (ev.notApplicable) return <DisclosureCard code={code} title={meta.title} badge={meta.badge} complete={complete} issueCount={issueCount}><div className="rounded-xl bg-amber-50 border border-amber-200 p-4 text-amber-800 text-sm">This disclosure is marked as not applicable. Add a reason in the evidence section.</div>{evidencePanel(code)}</DisclosureCard>;
+        let content = null;
+        switch (code) {
+          case 'B1': content = <><div className="grid md:grid-cols-2 gap-4"><Field label="Reporting period"><Input value={values.reportingPeriod || ''} onChange={e => updateDisclosure(code, 'reportingPeriod', e.target.value)} /></Field><Field label="Report basis"><Select value={values.reportBasis || data.reportBasis} onChange={e => { setData(prev => ({ ...prev, reportBasis: e.target.value })); updateDisclosure(code, 'reportBasis', e.target.value); }}><option value="individual">Individual</option><option value="consolidated">Consolidated</option></Select></Field></div><div className="mt-4">{textField(code, values, 'Business summary', 'summary')}</div></>; break;
+          case 'B2': content = <><div className="grid md:grid-cols-2 gap-4"><Field label="Formal sustainability practices?"><Select value={values.hasPractices || ''} onChange={e => updateDisclosure(code, 'hasPractices', e.target.value)}><option value="">Select...</option><option value="yes">Yes</option><option value="no">No</option></Select></Field><Field label="Responsible owner"><Input value={values.owner || ''} onChange={e => updateDisclosure(code, 'owner', e.target.value)} /></Field></div><div className="mt-4">{textField(code, values, 'Practice summary', 'practiceSummary')}</div></>; break;
+          case 'B3': content = <div className="grid md:grid-cols-3 gap-4"><Field label="Energy consumption (MWh)"><Input type="number" value={values.energyConsumption || ''} onChange={e => updateDisclosure(code, 'energyConsumption', e.target.value)} /></Field><Field label="Scope 1 emissions"><Input type="number" value={values.scope1 || ''} onChange={e => updateDisclosure(code, 'scope1', e.target.value)} /></Field><Field label="Scope 2 emissions"><Input type="number" value={values.scope2 || ''} onChange={e => updateDisclosure(code, 'scope2', e.target.value)} /></Field></div>; break;
+          case 'B4': content = <div className="grid md:grid-cols-2 gap-4">{textField(code, values, 'Air pollution control measures', 'airPollutionMeasures')}{textField(code, values, 'Water discharge approach', 'waterDischarge')}</div>; break;
+          case 'B5': content = <div className="grid md:grid-cols-2 gap-4"><Field label="Sites near protected areas?"><Select value={values.sitesNearProtectedAreas || ''} onChange={e => updateDisclosure(code, 'sitesNearProtectedAreas', e.target.value)}><option value="">Select...</option><option value="yes">Yes</option><option value="no">No</option></Select></Field>{textField(code, values, 'Biodiversity impact summary', 'biodiversityImpact')}</div>; break;
+          case 'B6': content = <div className="grid md:grid-cols-2 gap-4"><Field label="Waste generated"><Input type="number" value={values.wasteGenerated || ''} onChange={e => updateDisclosure(code, 'wasteGenerated', e.target.value)} /></Field><Field label="Recycled content (%)"><Input type="number" value={values.recycledContent || ''} onChange={e => updateDisclosure(code, 'recycledContent', e.target.value)} /></Field></div>; break;
+          case 'B7': content = <div className="grid md:grid-cols-2 gap-4">{textField(code, values, 'Environmental targets', 'environmentTargets')}{textField(code, values, 'Progress against targets', 'targetProgress')}</div>; break;
+          case 'B8': content = <><div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4"><Field label="Permanent male"><Input type="number" value={values.permanentMale || ''} onChange={e => updateDisclosure(code, 'permanentMale', e.target.value)} /></Field><Field label="Permanent female"><Input type="number" value={values.permanentFemale || ''} onChange={e => updateDisclosure(code, 'permanentFemale', e.target.value)} /></Field><Field label="Temporary male"><Input type="number" value={values.temporaryMale || ''} onChange={e => updateDisclosure(code, 'temporaryMale', e.target.value)} /></Field><Field label="Temporary female"><Input type="number" value={values.temporaryFemale || ''} onChange={e => updateDisclosure(code, 'temporaryFemale', e.target.value)} /></Field></div><div className="mt-4 p-3 rounded-lg bg-slate-50 text-sm text-slate-600">Company employee count from setup: <span className="font-semibold">{employees || 0}</span></div></>; break;
+          case 'B9': content = <div className="grid md:grid-cols-3 gap-4"><Field label="Recordable accidents"><Input type="number" value={values.accidents || ''} onChange={e => updateDisclosure(code, 'accidents', e.target.value)} /></Field><Field label="Accident rate"><Input type="number" value={values.rate || ''} onChange={e => updateDisclosure(code, 'rate', e.target.value)} /></Field><Field label="Fatalities"><Input type="number" value={values.fatalities || ''} onChange={e => updateDisclosure(code, 'fatalities', e.target.value)} /></Field></div>; break;
+          case 'B10': content = <><div className="grid md:grid-cols-3 gap-4"><Field label="At or above minimum wage?"><Select value={values.minimumWage || ''} onChange={e => updateDisclosure(code, 'minimumWage', e.target.value)}><option value="">Select...</option><option value="yes">Yes</option><option value="no">No</option><option value="na">Not applicable</option></Select></Field><Field label="Collective bargaining coverage (%)"><Input type="number" value={values.collectiveBargaining || ''} onChange={e => updateDisclosure(code, 'collectiveBargaining', e.target.value)} /></Field><Field label="Training hours per employee"><Input type="number" value={values.trainingHours || ''} onChange={e => updateDisclosure(code, 'trainingHours', e.target.value)} /></Field></div><div className="mt-4"><Field label="Gender pay gap (%)"><Input type="number" value={values.genderPayGap || ''} onChange={e => updateDisclosure(code, 'genderPayGap', e.target.value)} /></Field></div></>; break;
+          case 'B11': content = <div className="grid md:grid-cols-3 gap-4"><Field label="Any convictions or fines?"><Select value={values.hasConvictions || ''} onChange={e => updateDisclosure(code, 'hasConvictions', e.target.value)}><option value="">Select...</option><option value="no">No</option><option value="yes">Yes</option></Select></Field><Field label="Conviction count"><Input type="number" value={values.convictionCount || ''} onChange={e => updateDisclosure(code, 'convictionCount', e.target.value)} /></Field><Field label="Fine amount"><Input type="number" value={values.fineAmount || ''} onChange={e => updateDisclosure(code, 'fineAmount', e.target.value)} /></Field></div>; break;
+          case 'C1': content = <div className="grid md:grid-cols-2 gap-4">{textField(code, values, 'Business model', 'businessModel')}{textField(code, values, 'Value chain overview', 'valueChain')}</div>; break;
+          case 'C2': content = <div className="grid md:grid-cols-2 gap-4">{textField(code, values, 'Sustainability targets', 'targets')}{textField(code, values, 'KPIs and measurement approach', 'kpis')}</div>; break;
+          case 'C3': content = <div className="grid md:grid-cols-2 gap-4">{textField(code, values, 'Climate risks', 'climateRisks')}{textField(code, values, 'Transition plan', 'transitionPlan')}</div>; break;
+          case 'C4': content = <div className="grid md:grid-cols-3 gap-4">{textField(code, values, 'Scope 1 detail', 'scope1Detail')}{textField(code, values, 'Scope 2 detail', 'scope2Detail')}{textField(code, values, 'Scope 3 detail', 'scope3Detail')}</div>; break;
+          case 'C5': content = <div className="grid md:grid-cols-2 gap-4">{textField(code, values, 'Water management', 'waterManagement')}{textField(code, values, 'Pollution controls', 'pollutionControls')}</div>; break;
+          case 'C6': content = <div className="grid md:grid-cols-2 gap-4">{textField(code, values, 'People policies', 'peoplePolicies')}{textField(code, values, 'Engagement and grievance channels', 'engagement')}</div>; break;
+          case 'C7': content = <div className="grid md:grid-cols-2 gap-4">{textField(code, values, 'Human rights approach', 'humanRights')}{textField(code, values, 'Supplier risks and due diligence', 'supplierRisks')}</div>; break;
+          case 'C8': content = <div className="grid md:grid-cols-2 gap-4">{textField(code, values, 'Board oversight', 'boardOversight')}{textField(code, values, 'Risk management process', 'riskProcess')}</div>; break;
+          case 'C9': content = <div className="grid md:grid-cols-2 gap-4">{textField(code, values, 'Future actions', 'futureActions')}{textField(code, values, 'Investment needs', 'investmentNeeds')}</div>; break;
+          default: content = null;
+        }
+        return <DisclosureCard code={code} title={meta.title} badge={meta.badge} complete={complete} issueCount={issueCount}>{content}{evidencePanel(code)}</DisclosureCard>;
+      }
+
+      const previewItems = visibleCodes.map(code => ({ code, title: disclosureMeta[code].title, status: disclosureComplete(code, data) ? 'Complete' : 'Incomplete', source: data.evidence[code]?.source || '—', owner: data.evidence[code]?.owner || '—', attachments: (data.evidence[code]?.attachments || []).length }));
+
+      const matrixRows = visibleCodes.map(code => {
+        const ev = data.evidence[code] || {};
+        const values = data.disclosures[code] || {};
+        const fields = disclosureMeta[code].fields || [];
+        const filledFields = fields.filter(field => isFilled(values[field])).length;
+        const fieldScore = fields.length ? Math.round((filledFields / fields.length) * 60) : 0;
+        const evidenceScore = Math.min(100, fieldScore + (ev.source ? 15 : 0) + (ev.owner ? 10 : 0) + (ev.updatedAt ? 5 : 0) + ((ev.attachments || []).length > 0 ? 10 : 0));
+        return {
+          code,
+          title: disclosureMeta[code].title,
+          required: required.includes(code) ? 'Yes' : 'No',
+          complete: disclosureComplete(code, data) ? 'Complete' : 'Incomplete',
+          reviewStatus: ev.reviewStatus || 'open',
+          owner: ev.owner || '—',
+          source: ev.source || '—',
+          attachments: (ev.attachments || []).length,
+          issues: issueCountByCode[code] || 0,
+          notApplicable: ev.notApplicable ? 'Yes' : 'No',
+          evidenceScore
+        };
+      });
+
+      const filteredMatrixRows = matrixRows.filter(row => {
+        if (matrixFilter === 'required' && row.required !== 'Yes') return false;
+        if (matrixFilter === 'incomplete' && row.complete !== 'Incomplete') return false;
+        if (matrixFilter === 'issues' && row.issues <= 0) return false;
+        if (matrixFilter === 'reviewed' && !(row.reviewStatus === 'reviewed' || row.reviewStatus === 'approved')) return false;
+        if (matrixFilter === 'approved' && row.reviewStatus !== 'approved') return false;
+        const q = matrixSearch.trim().toLowerCase();
+        if (!q) return true;
+        return [row.code, row.title, row.owner, row.source].some(v => String(v).toLowerCase().includes(q));
+      }).sort((a, b) => {
+        if (matrixSort === 'code') return a.code.localeCompare(b.code, undefined, { numeric: true });
+        if (matrixSort === 'title') return a.title.localeCompare(b.title);
+        if (matrixSort === 'owner') return String(a.owner).localeCompare(String(b.owner));
+        if (matrixSort === 'issues') return b.issues - a.issues;
+        if (matrixSort === 'attachments') return b.attachments - a.attachments;
+        if (matrixSort === 'evidence') return b.evidenceScore - a.evidenceScore;
+        return 0;
+      });
+
+      const matrixStats = {
+        complete: matrixRows.filter(r => r.complete === 'Complete').length,
+        incomplete: matrixRows.filter(r => r.complete === 'Incomplete').length,
+        reviewed: matrixRows.filter(r => r.reviewStatus === 'reviewed' || r.reviewStatus === 'approved').length,
+        approved: matrixRows.filter(r => r.reviewStatus === 'approved').length,
+        issues: matrixRows.filter(r => r.issues > 0).length,
+        avgEvidence: matrixRows.length ? Math.round(matrixRows.reduce((sum, row) => sum + row.evidenceScore, 0) / matrixRows.length) : 0
+      };
+
+      const reviewCoverage = matrixRows.length ? Math.round((matrixRows.filter(r => r.reviewStatus === 'reviewed' || r.reviewStatus === 'approved').length / matrixRows.length) * 100) : 0;
+      const readinessScore = Math.round((progress * 0.5) + (matrixStats.avgEvidence * 0.3) + (reviewCoverage * 0.2));
+
+      function applyBulkReviewStatus(status) {
+        const codes = filteredMatrixRows.map(row => row.code);
+        if (!codes.length) { setNotice('No disclosures match the current filter.'); return; }
+        setData(prev => ({
+          ...prev,
+          evidence: {
+            ...prev.evidence,
+            ...Object.fromEntries(codes.map(code => [code, { ...prev.evidence[code], reviewStatus: status }]))
+          }
+        }));
+        setNotice(`Updated ${codes.length} disclosures to ${status}.`);
+      }
+
+      function applyBulkOwner() {
+        const owner = bulkOwnerName.trim();
+        const codes = filteredMatrixRows.map(row => row.code);
+        if (!codes.length) { setNotice('No disclosures match the current filter.'); return; }
+        if (!owner) { setNotice('Enter an owner name before applying bulk owner assignment.'); return; }
+        setData(prev => ({
+          ...prev,
+          evidence: {
+            ...prev.evidence,
+            ...Object.fromEntries(codes.map(code => [code, { ...prev.evidence[code], owner }]))
+          }
+        }));
+        setNotice(`Assigned owner to ${codes.length} disclosures.`);
+      }
+
+      function openDisclosureFromMatrix(code) {
+        setActiveDisclosure(code);
+        setStep(3);
+        setShowDashboard(false);
+        setNotice(`Opened ${code} from matrix dashboard.`);
+      }
+
+      function exportMatrixCSV() {
+        const headers = ['code','title','required','complete','reviewStatus','owner','source','attachments','issues','notApplicable','evidenceScore'];
+        const csv = [headers.join(','), ...filteredMatrixRows.map(r => headers.map(h => `"${String(r[h]).replace(/"/g,'""')}"`).join(','))].join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `${(data.company.name || 'vsme-report').replace(/\s+/g, '-').toLowerCase()}-disclosure-matrix.csv`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+        setNotice('Disclosure matrix CSV exported.');
+      }
+
+      return (
+        <div className="min-h-screen">
+          <header className="bg-white border-b border-slate-200 sticky top-0 z-20">
+            <div className="max-w-7xl mx-auto px-6 py-4 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex items-center gap-3"><div className="w-10 h-10 rounded-xl bg-blue-900 text-white flex items-center justify-center font-bold">V</div><div><h1 className="text-xl font-bold text-slate-900">VSME Reporter</h1><p className="text-sm text-slate-500">Enhanced app with attachments, workflow, JSON backup, preview and formatted PDF export</p></div></div>
+              <div className="grid md:grid-cols-3 gap-4 min-w-[320px] w-full lg:w-[730px]"><ProgressBar value={progress} label="Required completion" /><div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-sm text-slate-600"><div><span className="font-semibold text-slate-900">Module:</span> {data.module}</div><div><span className="font-semibold text-slate-900">Threshold:</span> {isLarge ? 'More than 10 employees' : '10 employees or fewer'}</div></div><div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-sm text-slate-600"><div><span className="font-semibold text-slate-900">Workflow:</span> {data.metadata.status}</div><div><span className="font-semibold text-slate-900">Last saved:</span> {data.metadata.lastSaved ? new Date(data.metadata.lastSaved).toLocaleString() : '—'}</div></div></div>
+            </div>
+          </header>
+
+          <div className="max-w-7xl mx-auto px-6 py-8 grid lg:grid-cols-[300px,1fr] gap-6">
+            <aside className="space-y-4">
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4"><h2 className="font-semibold text-slate-900 mb-3">Wizard steps</h2>{[1,2,3,4].map(n => { const labels = {1:'Company setup',2:'Module selection',3:'Disclosures',4:'Export'}; const stepErrs = sectionErrors(n, data).length; return <button key={n} onClick={() => setStep(n)} className={`w-full text-left px-4 py-3 rounded-xl mb-2 border ${step===n ? 'bg-blue-50 border-blue-300 text-blue-800' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'}`}><div className="flex items-center justify-between gap-2"><div className="text-xs uppercase tracking-wide opacity-70">Step {n}</div>{stepErrs > 0 && <span className="text-xs px-2 py-1 rounded-full bg-red-100 text-red-700">{stepErrs}</span>}</div><div className="font-medium">{labels[n]}</div></button>; })}</div>
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4"><h2 className="font-semibold text-slate-900 mb-3">Workflow state</h2><Field label="Status"><Select value={data.metadata.status} onChange={e => updateMetadata('status', e.target.value)}>{workflowStates.map(s => <option key={s} value={s}>{s}</option>)}</Select></Field><Field label="Approved by"><Input value={data.metadata.approvedBy || ''} onChange={e => updateMetadata('approvedBy', e.target.value)} /></Field><Field label="Review comment"><Textarea rows="3" value={data.metadata.reviewComment || ''} onChange={e => updateMetadata('reviewComment', e.target.value)} /></Field></div>
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4"><h2 className="font-semibold text-slate-900 mb-3">Data actions</h2><div className="space-y-2"><button onClick={exportJSON} className="w-full px-4 py-3 rounded-xl bg-slate-900 text-white text-sm">Export JSON backup</button><button onClick={() => fileInputRef.current?.click()} className="w-full px-4 py-3 rounded-xl bg-slate-100 text-slate-700 text-sm">Import JSON backup</button><button onClick={createVersionSnapshot} className="w-full px-4 py-3 rounded-xl bg-slate-100 text-slate-700 text-sm">Save version snapshot</button><button onClick={duplicateCurrentAsNewYear} className="w-full px-4 py-3 rounded-xl bg-slate-100 text-slate-700 text-sm">Duplicate as new cycle</button><button onClick={resetAll} className="w-full px-4 py-3 rounded-xl bg-red-50 text-red-700 text-sm">Reset all data</button><input ref={fileInputRef} type="file" accept="application/json" className="hidden" onChange={importJSON} /></div></div>
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4"><h2 className="font-semibold text-slate-900 mb-3">Required disclosures</h2><div className="flex flex-wrap gap-2">{required.map(code => <span key={code} className={`px-2.5 py-1 rounded-full text-xs ${disclosureComplete(code, data) ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700'}`}>{code}</span>)}</div></div>
+            </aside>
+
+            <main className="space-y-6">
+              {notice && <div className="rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-blue-800 text-sm">{notice}</div>}
+              {errors.length > 0 && <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-red-700 text-sm"><div className="font-semibold mb-1">Please fix the following:</div><ul className="list-disc ml-5">{errors.map((e, i) => <li key={i}>{e.section ? `${e.section}: ${e.message}` : e.message}</li>)}</ul></div>}
+
+              {step === 1 && <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 fade-in"><h2 className="text-2xl font-bold text-slate-900">Company setup</h2><p className="text-slate-600 mt-1">Define the legal entity, geography and company size used for module logic and required disclosures.</p><div className="grid md:grid-cols-2 gap-4 mt-6"><Field label="Company name" error={!data.company.name.trim() ? 'Required' : ''}><Input invalid={!data.company.name.trim()} value={data.company.name} onChange={e => updateCompany('name', e.target.value)} /></Field><Field label="Legal form" error={!data.company.legalForm ? 'Required' : ''}><Select invalid={!data.company.legalForm} value={data.company.legalForm} onChange={e => updateCompany('legalForm', e.target.value)}><option value="">Select...</option><option value="gmbh">GmbH</option><option value="ag">AG</option><option value="ug">UG</option><option value="ltd">Ltd</option><option value="plc">PLC</option><option value="other">Other</option></Select></Field><Field label="Country" error={!data.company.country ? 'Required' : ''}><Select invalid={!data.company.country} value={data.company.country} onChange={e => updateCompany('country', e.target.value)}><option value="DE">Germany</option><option value="FR">France</option><option value="NL">Netherlands</option><option value="ES">Spain</option><option value="IT">Italy</option><option value="PL">Poland</option><option value="SE">Sweden</option><option value="Other">Other</option></Select></Field><Field label="Address"><Input value={data.company.address} onChange={e => updateCompany('address', e.target.value)} /></Field><Field label="NACE codes"><Input value={data.company.naceCodes} onChange={e => updateCompany('naceCodes', e.target.value)} /></Field><Field label="Employees" error={!isFilled(data.company.employees) ? 'Required' : Number(data.company.employees) < 0 ? 'Cannot be negative' : ''}><Input invalid={!isFilled(data.company.employees) || Number(data.company.employees) < 0} type="number" value={data.company.employees} onChange={e => updateCompany('employees', e.target.value)} /></Field><Field label="Turnover"><Input type="number" value={data.company.turnover} onChange={e => updateCompany('turnover', e.target.value)} /></Field><Field label="Total assets"><Input type="number" value={data.company.assets} onChange={e => updateCompany('assets', e.target.value)} /></Field></div></section>}
+
+              {step === 2 && <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 fade-in"><h2 className="text-2xl font-bold text-slate-900">Module selection</h2><p className="text-slate-600 mt-1">Choose the reporting depth and basis before completing disclosures.</p><div className="grid md:grid-cols-2 gap-4 mt-6"><button onClick={() => setData(prev => ({ ...prev, module: 'basic' }))} className={`rounded-2xl border p-5 text-left ${data.module === 'basic' ? 'border-blue-500 bg-blue-50' : 'border-slate-200 bg-white'}`}><div className="font-semibold text-slate-900">Basic Module</div><div className="text-sm text-slate-600 mt-1">Includes B1-B11, with conditional requirements based on employee threshold.</div></button><button onClick={() => setData(prev => ({ ...prev, module: 'comprehensive' }))} className={`rounded-2xl border p-5 text-left ${data.module === 'comprehensive' ? 'border-purple-500 bg-purple-50' : 'border-slate-200 bg-white'}`}><div className="font-semibold text-slate-900">Comprehensive Module</div><div className="text-sm text-slate-600 mt-1">Adds C1-C9 disclosures on top of the basic module.</div></button><Field label="Reporting basis"><Select value={data.reportBasis} onChange={e => setData(prev => ({ ...prev, reportBasis: e.target.value }))}><option value="individual">Individual</option><option value="consolidated">Consolidated</option></Select></Field><Field label="Subsidiaries / scope note"><Textarea rows="4" value={data.subsidiaries} onChange={e => setData(prev => ({ ...prev, subsidiaries: e.target.value }))} /></Field></div></section>}
+
+              {step === 3 && <section className="fade-in space-y-6"><div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6"><h2 className="text-2xl font-bold text-slate-900">Disclosures</h2><p className="text-slate-600 mt-1">Complete the basic disclosures and, if selected, the comprehensive module disclosures.</p><div className="mt-5 flex flex-wrap gap-2">{visibleCodes.map(code => <button key={code} onClick={() => setActiveDisclosure(code)} className={`px-3 py-2 rounded-xl border text-sm ${activeDisclosure === code ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'}`}>{code}{issueCountByCode[code] ? ` (${issueCountByCode[code]})` : ''}</button>)}</div></div>{renderDisclosure(activeDisclosure)}</section>}
+
+              {step === 4 && <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 fade-in"><div className="flex items-center justify-between gap-4 flex-wrap"><div><h2 className="text-2xl font-bold text-slate-900">Export</h2><p className="text-slate-600 mt-1">Review status, validate required items and export a PDF snapshot.</p></div><div className="flex gap-2 flex-wrap"><button onClick={() => setShowDashboard(v => !v)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700">{showDashboard ? 'Hide matrix' : 'Show matrix'}</button><button onClick={() => setShowPreview(v => !v)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700">{showPreview ? 'Hide preview' : 'Show preview'}</button></div></div><div className="grid md:grid-cols-2 gap-6 mt-6"><div className="rounded-2xl bg-slate-50 border border-slate-200 p-5"><h3 className="font-semibold text-slate-900 mb-4">Completion summary</h3><ProgressBar value={progress} label="Required disclosures" /><div className="mt-4 text-sm text-slate-600 space-y-2"><div><span className="font-semibold text-slate-900">Company:</span> {data.company.name || 'Not provided'}</div><div><span className="font-semibold text-slate-900">Module:</span> {data.module}</div><div><span className="font-semibold text-slate-900">Required complete:</span> {completionCount} / {required.length}</div><div><span className="font-semibold text-slate-900">Workflow status:</span> {data.metadata.status}</div><div><span className="font-semibold text-slate-900">Report readiness:</span> {readinessScore}%</div></div></div><div className="rounded-2xl bg-slate-50 border border-slate-200 p-5"><h3 className="font-semibold text-slate-900 mb-4">Validation</h3><div className="text-sm text-slate-600 space-y-2">{allDisclosureErrors.length === 0 ? <div className="text-emerald-700 font-medium">All required disclosures are complete.</div> : allDisclosureErrors.map((err, idx) => <div key={idx} className="text-red-700">- {err.message}</div>)}</div></div></div>{showDashboard && <div className="mt-6 rounded-2xl border border-slate-200 bg-white overflow-hidden"><div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3 flex-wrap"><div><h3 className="font-semibold text-slate-900">Disclosure matrix dashboard</h3><p className="text-xs text-slate-500 mt-1">Track required status, completeness, review ownership, attachments, and issue counts across disclosures.</p></div><button onClick={exportMatrixCSV} className="px-4 py-2 rounded-xl bg-slate-900 text-white text-sm">Export matrix CSV</button></div><div className="p-5 border-b border-slate-200 bg-white"><div className="grid md:grid-cols-7 gap-3 mb-4"><div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4"><div className="text-xs uppercase tracking-wide text-emerald-700">Complete</div><div className="text-2xl font-bold text-emerald-800">{matrixStats.complete}</div></div><div className="rounded-xl bg-amber-50 border border-amber-200 p-4"><div className="text-xs uppercase tracking-wide text-amber-700">Incomplete</div><div className="text-2xl font-bold text-amber-800">{matrixStats.incomplete}</div></div><div className="rounded-xl bg-blue-50 border border-blue-200 p-4"><div className="text-xs uppercase tracking-wide text-blue-700">Reviewed</div><div className="text-2xl font-bold text-blue-800">{matrixStats.reviewed}</div></div><div className="rounded-xl bg-purple-50 border border-purple-200 p-4"><div className="text-xs uppercase tracking-wide text-purple-700">Approved</div><div className="text-2xl font-bold text-purple-800">{matrixStats.approved}</div></div><div className="rounded-xl bg-red-50 border border-red-200 p-4"><div className="text-xs uppercase tracking-wide text-red-700">With issues</div><div className="text-2xl font-bold text-red-800">{matrixStats.issues}</div></div><div className="rounded-xl bg-slate-50 border border-slate-200 p-4"><div className="text-xs uppercase tracking-wide text-slate-700">Avg evidence</div><div className="text-2xl font-bold text-slate-800">{matrixStats.avgEvidence}%</div></div><div className="rounded-xl bg-indigo-50 border border-indigo-200 p-4"><div className="text-xs uppercase tracking-wide text-indigo-700">Readiness</div><div className="text-2xl font-bold text-indigo-800">{readinessScore}%</div></div></div><div className="grid md:grid-cols-[1fr,220px] gap-3 mb-4"><Input value={matrixSearch} onChange={e => setMatrixSearch(e.target.value)} placeholder="Search code, title, owner, source" /><Select value={matrixSort} onChange={e => setMatrixSort(e.target.value)}><option value="code">Sort by code</option><option value="title">Sort by title</option><option value="owner">Sort by owner</option><option value="issues">Sort by issues</option><option value="attachments">Sort by attachments</option><option value="evidence">Sort by evidence score</option></Select></div><div className="grid md:grid-cols-[1fr,auto,auto,auto] gap-3 mb-4"><Input value={bulkOwnerName} onChange={e => setBulkOwnerName(e.target.value)} placeholder="Bulk owner for filtered rows" /><button onClick={applyBulkOwner} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-sm">Assign owner</button><button onClick={() => applyBulkReviewStatus('reviewed')} className="px-4 py-2 rounded-xl bg-blue-100 text-blue-700 text-sm">Mark reviewed</button><button onClick={() => applyBulkReviewStatus('approved')} className="px-4 py-2 rounded-xl bg-purple-100 text-purple-700 text-sm">Mark approved</button></div><div className="flex flex-wrap gap-2">{[['all','All'],['required','Required'],['incomplete','Incomplete'],['issues','With issues'],['reviewed','Reviewed'],['approved','Approved']].map(([key,label]) => <button key={key} onClick={() => setMatrixFilter(key)} className={`px-3 py-2 rounded-xl border text-sm ${matrixFilter === key ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'}`}>{label}</button>)}</div></div><div className="overflow-x-auto"><table className="min-w-full text-sm"><thead className="bg-slate-100 text-slate-700"><tr><th className="text-left px-4 py-3">Code</th><th className="text-left px-4 py-3">Title</th><th className="text-left px-4 py-3">Required</th><th className="text-left px-4 py-3">Complete</th><th className="text-left px-4 py-3">Review</th><th className="text-left px-4 py-3">Owner</th><th className="text-left px-4 py-3">Source</th><th className="text-left px-4 py-3">Attach.</th><th className="text-left px-4 py-3">Issues</th><th className="text-left px-4 py-3">N/A</th><th className="text-left px-4 py-3">Evidence</th><th className="text-left px-4 py-3">Action</th></tr></thead><tbody>{filteredMatrixRows.map(row => <tr key={row.code} className="border-t border-slate-200"><td className="px-4 py-3 font-semibold text-slate-900">{row.code}</td><td className="px-4 py-3 text-slate-700">{row.title}</td><td className="px-4 py-3"><span className={`text-xs px-2 py-1 rounded-full ${row.required === 'Yes' ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-600'}`}>{row.required}</span></td><td className="px-4 py-3"><span className={`text-xs px-2 py-1 rounded-full ${row.complete === 'Complete' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>{row.complete}</span></td><td className="px-4 py-3 text-slate-700">{row.reviewStatus}</td><td className="px-4 py-3 text-slate-700">{row.owner}</td><td className="px-4 py-3 text-slate-700 max-w-[220px] truncate">{row.source}</td><td className="px-4 py-3 text-slate-700">{row.attachments}</td><td className="px-4 py-3"><span className={`text-xs px-2 py-1 rounded-full ${row.issues > 0 ? 'bg-red-100 text-red-700' : 'bg-slate-100 text-slate-600'}`}>{row.issues}</span></td><td className="px-4 py-3 text-slate-700">{row.notApplicable}</td><td className="px-4 py-3"><span className={`text-xs px-2 py-1 rounded-full ${row.evidenceScore >= 80 ? 'bg-emerald-100 text-emerald-700' : row.evidenceScore >= 50 ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'}`}>{row.evidenceScore}%</span></td><td className="px-4 py-3"><button onClick={() => openDisclosureFromMatrix(row.code)} className="px-3 py-2 rounded-lg bg-slate-100 text-slate-700 text-xs">Open</button></td></tr>)}{filteredMatrixRows.length === 0 && <tr><td colSpan="12" className="px-4 py-6 text-center text-slate-500">No disclosures match this filter.</td></tr>}</tbody></table></div></div>}
+
+{showPreview && <div className="mt-6 rounded-2xl border border-slate-200 bg-white overflow-hidden"><div className="px-5 py-4 border-b border-slate-200 bg-slate-50"><h3 className="font-semibold text-slate-900">Report preview</h3></div><div className="p-5 space-y-5 text-sm text-slate-700 max-h-[520px] overflow-y-auto"><div><div className="text-lg font-bold text-slate-900">{data.company.name || 'Unnamed company'}</div><div className="text-slate-500">VSME report preview</div></div><div className="grid md:grid-cols-2 gap-4"><div className="rounded-xl bg-slate-50 p-4 border border-slate-200"><div className="font-semibold text-slate-900 mb-2">Company info</div><div>Name: {data.company.name || '—'}</div><div>Country: {data.company.country || '—'}</div><div>Employees: {data.company.employees || '—'}</div><div>Module: {data.module}</div></div><div className="rounded-xl bg-slate-50 p-4 border border-slate-200"><div className="font-semibold text-slate-900 mb-2">Workflow</div><div>Status: {data.metadata.status}</div><div>Approved by: {data.metadata.approvedBy || '—'}</div><div>Review comment: {data.metadata.reviewComment || '—'}</div></div></div><div><div className="font-semibold text-slate-900 mb-3">Disclosures</div><div className="grid gap-3">{previewItems.map(item => <div key={item.code} className="rounded-xl border border-slate-200 p-4 bg-slate-50"><div className="flex items-center justify-between gap-3 flex-wrap"><div className="font-semibold text-slate-900">{item.code} - {item.title}</div><div className={`text-xs px-2.5 py-1 rounded-full ${item.status === 'Complete' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-700'}`}>{item.status}</div></div><div className="text-xs text-slate-500 mt-2">Source: {item.source} | Owner: {item.owner} | Attachments: {item.attachments}</div></div>)}</div></div></div></div>}<div className="mt-6 flex flex-wrap gap-3"><button onClick={generatePDF} className="px-6 py-3 rounded-xl bg-emerald-600 text-white font-medium hover:bg-emerald-700">Export formatted PDF</button><button onClick={exportJSON} className="px-6 py-3 rounded-xl bg-slate-100 text-slate-700 font-medium hover:bg-slate-200">Export JSON</button></div></section>}
+
+              <div className="flex justify-between items-center"><button onClick={prevStep} disabled={step === 1} className={`px-5 py-3 rounded-xl font-medium ${step === 1 ? 'bg-slate-200 text-slate-400 cursor-not-allowed' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}`}>Back</button><button onClick={nextStep} disabled={step === 4} className={`px-5 py-3 rounded-xl font-medium ${step === 4 ? 'bg-slate-200 text-slate-400 cursor-not-allowed' : 'bg-blue-700 text-white hover:bg-blue-800'}`}>Next</button></div>
+            </main>
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
